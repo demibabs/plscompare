@@ -11,6 +11,7 @@ import { getCanvasDimensions } from "@plscompare/shared/getCanvasDimensions";
 import { getGridDimensions, type Layout } from "@plscompare/shared/renderFrame";
 import type { ExportConfig } from "@plscompare/shared/types";
 import type { ExportJob } from "./exportJobs";
+import { getColorSpaceBitstreamFilter, probeVideo } from "./probeVideo";
 
 const FONT_SIZE = 72;
 const OVERLAY_HEIGHT = FONT_SIZE + 60;
@@ -477,7 +478,10 @@ export async function runFfmpegPipeline(
   const outputPath = job.outputPath;
   if (!outputPath) throw new Error("Missing output path for export job.");
 
-  registerOutfitFont();
+  const ffmpegPath = process.env.FFMPEG_PATH ?? ffmpegStatic;
+  if (!ffmpegPath) {
+    throw new Error("FFmpeg is unavailable on this platform. Set FFMPEG_PATH to an FFmpeg executable.");
+  }
 
   const { width: requestedWidth, height: requestedHeight } = getCanvasDimensions(config.layout, config.videos.length);
   const outputWidth = Math.floor(requestedWidth);
@@ -485,6 +489,41 @@ export async function runFfmpegPipeline(
   if (outputWidth % 2 !== 0 || outputHeight % 2 !== 0) {
     throw new Error(`The ${String(outputWidth)}x${String(outputHeight)} layout cannot be encoded as H.264.`);
   }
+
+  const videoInputArgs: string[] = [];
+  const probeController = new AbortController();
+  const probeCancelWatcher = setInterval(() => {
+    if (isExportCanceled(job)) probeController.abort();
+  }, 100);
+  try {
+    for (let index = 0; index < filePaths.length; index++) {
+      if (isExportCanceled(job)) return;
+      const metadata = await probeVideo(filePaths[index], probeController.signal).catch((error: unknown) => {
+        throw new Error(`Could not inspect video ${String(index + 1)}: ${String(error)}`, { cause: error });
+      });
+      const bitstreamFilter = getColorSpaceBitstreamFilter(metadata);
+      if (bitstreamFilter) {
+        videoInputArgs.push("-bsf:v:0", bitstreamFilter);
+        console.warn("Repairing reserved video color space", {
+          jobId: job.id,
+          videoIndex: index,
+          ...metadata,
+          replacementColorSpace: "unspecified",
+        });
+      }
+      const video = config.videos[index];
+      const inputStartTime = Math.max(0, video.times.start - (video.sourceTimeOffset ?? 0));
+      videoInputArgs.push("-ss", numberForFilter(inputStartTime), "-i", filePaths[index]);
+    }
+  } catch (error) {
+    if (isExportCanceled(job)) return;
+    throw error;
+  } finally {
+    clearInterval(probeCancelWatcher);
+  }
+  if (isExportCanceled(job)) return;
+
+  registerOutfitFont();
 
   const fps = config.videos.every((video) => video.framerate < 31) ? 30 : 60;
   const freezeFrameCount = Math.round(config.freezeFrameTime * fps);
@@ -522,16 +561,7 @@ export async function runFfmpegPipeline(
   const filterGraphPath = join(exportDirectory, "filter-graph.txt");
   await writeFile(filterGraphPath, filterGraph, "utf8");
 
-  const ffmpegPath = process.env.FFMPEG_PATH ?? ffmpegStatic;
-  if (!ffmpegPath) {
-    throw new Error("FFmpeg is unavailable on this platform. Set FFMPEG_PATH to an FFmpeg executable.");
-  }
-
-  const args = ["-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-filter_complex_threads", "0"];
-  config.videos.forEach((video, index) => {
-    const inputStartTime = Math.max(0, video.times.start - (video.sourceTimeOffset ?? 0));
-    args.push("-ss", numberForFilter(inputStartTime), "-i", filePaths[index]);
-  });
+  const args = ["-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-filter_complex_threads", "0", ...videoInputArgs];
   labelInputs.forEach((label) => {
     args.push("-loop", "1", "-framerate", String(fps), "-i", label.path);
   });

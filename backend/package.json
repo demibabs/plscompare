@@ -12,6 +12,7 @@
     "dev": "tsx watch server.ts"
   },
   "dependencies": {
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "@plscompare/shared": "1.0.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",
