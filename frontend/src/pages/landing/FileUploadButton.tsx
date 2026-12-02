@@ -6,6 +6,19 @@ import type { VideoData } from "../compare/sideBySideEditor/SideBySideEditor";
 import { getFrameData, type FrameData } from "../../utils/getFrameData";
 import posthog from "../../posthog";
 import { checkIsSupportedVideo } from "../../utils/checkIsSupportedVideo";
+import { getVideoCodec } from "../../utils/getVideoCodec";
+
+/** Step of adding clips that was running when an unexpected error happened, for error reports. */
+type UploadStage = "checking" | "reading_saved_files" | "scanning" | "saving";
+
+function megabytes(bytes: number) {
+  return Math.round((bytes / (1024 * 1024)) * 10) / 10;
+}
+
+function fileExtension(name: string) {
+  const lastDot = name.lastIndexOf(".");
+  return lastDot > 0 ? name.slice(lastDot + 1).toLowerCase() : "";
+}
 
 export function FileUploadButton() {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -13,6 +26,13 @@ export function FileUploadButton() {
   const [userFiles, setUserFiles] = useState<{ file: File; frameData: FrameData }[]>([]);
   const [statusMessage, setStatusMessage] = useState("");
   const [progress, setProgress] = useState(0);
+  // What handleFileChange was doing, so unexpected errors can be reported with context.
+  const uploadAttempt = useRef<{
+    stage: UploadStage;
+    files: File[];
+    fileIndex: number | null;
+    savedFileCount: number | null;
+  } | null>(null);
 
   // Makes sure button is initially synced with files user has submitted
   useEffect(() => {
@@ -39,7 +59,15 @@ export function FileUploadButton() {
       posthog.capture("file_upload_error", { reason: "zero_byte_file", file_count: newFiles.length });
       return;
     }
-    for (const file of newFiles) {
+    const attempt: { stage: UploadStage; files: File[]; fileIndex: number | null; savedFileCount: number | null } = {
+      stage: "checking",
+      files: newFiles,
+      fileIndex: null,
+      savedFileCount: null,
+    };
+    uploadAttempt.current = attempt;
+    for (const [index, file] of newFiles.entries()) {
+      attempt.fileIndex = index;
       const isSupported = await checkIsSupportedVideo(file);
 
       if (!isSupported) {
@@ -49,7 +77,10 @@ export function FileUploadButton() {
       }
     }
 
+    attempt.stage = "reading_saved_files";
+    attempt.fileIndex = null;
     const oldFiles: { file: File; frameData: FrameData }[] = (await get("user-files")) ?? [];
+    attempt.savedFileCount = oldFiles.length;
     if (oldFiles.length + newFiles.length > 10) {
       setStatusMessage("Max of 10 videos.");
       posthog.capture("file_upload_error", { reason: "files_too_many", file_count: newFiles.length });
@@ -66,7 +97,9 @@ export function FileUploadButton() {
 
     const framesData: FrameData[] = [];
 
+    attempt.stage = "scanning";
     for (const [index, file] of newFiles.entries()) {
+      attempt.fileIndex = index;
       framesData.push(
         await getFrameData(file, (num) => {
           setProgress(Math.max((index + num) / newFiles.length, 0.01));
@@ -74,6 +107,8 @@ export function FileUploadButton() {
       );
     }
 
+    attempt.stage = "saving";
+    attempt.fileIndex = null;
     // Put data into { file, frameData } form
     const returnedData = newFiles.map((nF, index) => ({ file: nF, frameData: framesData[index] }));
     await set("user-files", oldFiles.concat(returnedData));
@@ -96,6 +131,26 @@ export function FileUploadButton() {
     await update("videos-data", (vsData: VideoData[] | undefined) => {
       if (vsData) return vsData.concat(newVideosData);
       else return newVideosData;
+    });
+  }
+
+  // Reports an unexpected failure with enough context to diagnose it. `reason` keeps its old format
+  // so existing PostHog filters still work.
+  async function captureUploadFailure(error: unknown) {
+    const attempt = uploadAttempt.current;
+    const files = attempt?.files ?? [];
+    const failingFile = files.at(attempt?.fileIndex ?? 0);
+    posthog.capture("file_upload_error", {
+      reason: String(error),
+      stage: attempt?.stage ?? "unknown",
+      error_name: error instanceof Error ? error.name : error === null ? "null" : typeof error,
+      file_count: files.length,
+      saved_file_count: attempt?.savedFileCount ?? undefined,
+      file_sizes_mb: files.map((file) => megabytes(file.size)),
+      file_types: files.map((file) => file.type || "(none)"),
+      file_extensions: files.map((file) => fileExtension(file.name)),
+      failing_file_index: attempt?.fileIndex ?? undefined,
+      failing_file_codec: failingFile ? await getVideoCodec(failingFile) : undefined,
     });
   }
 
@@ -185,7 +240,7 @@ export function FileUploadButton() {
           void handleFileChange(e)
             .catch((error: unknown) => {
               setStatusMessage(String(error));
-              posthog.capture("file_upload_error", { reason: String(error) });
+              void captureUploadFailure(error);
             })
             .finally(() => {
               setProgress(0);
