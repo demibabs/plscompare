@@ -20,6 +20,12 @@ const TIMER_EPSILON_SECONDS = 0.001;
 const SEEK_TOLERANCE_SECONDS = 0.0005;
 const OUTPUT_BITRATE = "5000k";
 const MAX_FFMPEG_ERROR_LENGTH = 32_000;
+// Explicit thread counts keep an export's memory predictable. With automatic threading, ffmpeg
+// sizes its thread pools (and the frames each thread holds) from the machine's CPU count, so a
+// 4-clip 4K grid needed over 7GB on a many-core host. Capped: about 2-3GB.
+const DECODER_THREADS = 2; // per input video
+const FILTER_THREADS = 4;
+const ENCODER_THREADS = 8;
 
 type Container = {
   x: number;
@@ -379,7 +385,7 @@ function buildFilterGraph(
     const nextOutput = `labelComposite${String(index)}`;
     chains.push(`[${String(label.inputIndex)}:v:0]setpts=N/(${String(fps)}*TB),format=rgba[${labelSource}]`);
     chains.push(
-      `[${currentOutput}][${labelSource}]overlay=x=${String(label.x)}:y=${String(label.y)}:eval=init:shortest=1:format=yuv420:alpha=straight[${nextOutput}]`,
+      `[${currentOutput}][${labelSource}]overlay=x=${String(label.x)}:y=${String(label.y)}:eval=init:eof_action=repeat:format=yuv420:alpha=straight[${nextOutput}]`,
     );
     currentOutput = nextOutput;
   });
@@ -530,7 +536,14 @@ export async function runFfmpegPipeline(
         0,
         video.times.start - (video.sourceTimeOffset ?? 0) - SEEK_TOLERANCE_SECONDS,
       );
-      videoInputArgs.push("-ss", numberForFilter(inputStartTime), "-i", filePaths[index]);
+      videoInputArgs.push(
+        "-threads",
+        String(DECODER_THREADS),
+        "-ss",
+        numberForFilter(inputStartTime),
+        "-i",
+        filePaths[index],
+      );
     }
   } catch (error) {
     if (isExportCanceled(job)) return;
@@ -580,9 +593,12 @@ export async function runFfmpegPipeline(
   const filterGraphPath = join(exportDirectory, "filter-graph.txt");
   await writeFile(filterGraphPath, filterGraph, "utf8");
 
-  const args = ["-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-filter_complex_threads", "0", ...videoInputArgs];
+  const args = ["-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-filter_complex_threads", String(FILTER_THREADS), ...videoInputArgs];
   labelInputs.forEach((label) => {
-    args.push("-loop", "1", "-framerate", String(fps), "-i", label.path);
+    // A single frame, held by the overlay (eof_action=repeat). Looping the PNG instead (`-loop 1`)
+    // made ffmpeg decode label frames far faster than they were used and queue them in memory,
+    // about 0.8GB per second of export with four labels.
+    args.push("-i", label.path);
   });
   if (timerOverlay) {
     args.push(
@@ -619,7 +635,7 @@ export async function runFfmpegPipeline(
     "-bufsize",
     "10000k",
     "-threads",
-    "0",
+    String(ENCODER_THREADS),
     "-pix_fmt",
     "yuv420p",
     "-r",
