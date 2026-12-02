@@ -176,7 +176,7 @@ export function FileUploadButton() {
       </button>
       {/* Invisible input that triggers the file popup */}
       <input
-        accept="video/mp4, video/quicktime, video/webm, video/x-matroska, video/mp2t, video/ogg, .mp4, .m4v, .mov, .webm, .mkv, .ts, .mts, .ogv"
+        accept="video/mp4, video/quicktime, video/webm, video/x-matroska, video/ogg, .mp4, .m4v, .mov, .webm, .mkv, .ogv"
         type="file"
         multiple
         ref={inputRef}

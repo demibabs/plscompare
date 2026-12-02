@@ -3,6 +3,8 @@ import type { FileData, VideoData } from "../../sideBySideEditor/SideBySideEdito
 import { cn } from "../../../../utils/cn";
 import { renderFrame, type Dimensions, type Layout } from "@plscompare/shared/renderFrame";
 import { formatSecondsToSSMS } from "@plscompare/shared/formatSecondsToSSMS";
+import { getFrameTimeEpsilon } from "@plscompare/shared/frameTimeEpsilon";
+import { getNearestFrameTime } from "../../../../utils/frameSnapping";
 import { useVideoExport } from "./useVideoExport";
 import { hasTimes } from "../../../../utils/hasTimes";
 import { clear, get } from "idb-keyval";
@@ -46,6 +48,8 @@ export function PreviewVideo() {
   const optionsLatest = useLatest<Options>(options);
 
   const canvasDimensions = getCanvasDimensions(options.layout, filesData.length);
+  // Seek slightly past a frame's timestamp so the browser shows that frame, but stay well within it.
+  const seekEpsilons = filesData.map((fData) => getFrameTimeEpsilon(fData.framerate));
 
   // Video callback loop (each video has its own)
   function watchVideo(vElement: HTMLVideoElement, index: number) {
@@ -55,7 +59,7 @@ export function PreviewVideo() {
         // If video is past its end time, pause it and then clamp time to end time
         if (metadata.mediaTime >= videosData[index].times.end - 1 / filesData[index].framerate) {
           vElement.pause();
-          vElement.currentTime = videosData[index].times.end + 0.005;
+          vElement.currentTime = videosData[index].times.end + seekEpsilons[index];
           mediaTimes.current[index] = videosData[index].times.end;
           timerStartTimes.current[index] = videosData[index].times.end;
         }
@@ -98,11 +102,19 @@ export function PreviewVideo() {
     if (videosData.every((vData) => hasTimes(vData))) {
       const fs: { file: File; frameData: FrameData }[] = (await get("user-files")) ?? [];
       const files = fs.map((f) => f.file);
-      const videos = videosData.map((vData, index) => ({
-        times: vData.times,
-        label: vData.label,
-        framerate: filesData[index].framerate,
-      }));
+      const videos = videosData.map((vData, index) => {
+        // Snap to real (non-negative) frame times. Sessions saved before frame times were cleaned up
+        // can still hold a start of 0 on files without a frame at 0, or a hidden pre-roll frame.
+        const frameTimes = filesData[index].allFrameTimes.filter((time) => time >= 0);
+        return {
+          times: {
+            start: getNearestFrameTime(Math.max(vData.times.start, 0), frameTimes),
+            end: getNearestFrameTime(vData.times.end, frameTimes),
+          },
+          label: vData.label,
+          framerate: filesData[index].framerate,
+        };
+      });
       posthog.capture("export_started", {
         file_count: filesData.length,
         layout: optionsLatest.current.layout,
@@ -221,7 +233,7 @@ export function PreviewVideo() {
             ref={(e) => {
               if (e) videosRef.current[index] = e;
             }}
-            onLoadedMetadata={() => (videosRef.current[index].currentTime = videosData[index].times.start + 0.005)}
+            onLoadedMetadata={() => (videosRef.current[index].currentTime = videosData[index].times.start + seekEpsilons[index])}
             onCanPlayThrough={() => {
               if (videosRef.current.every((vElement) => vElement.readyState >= 2)) {
                 setCanPlay(true);
@@ -237,7 +249,7 @@ export function PreviewVideo() {
             }}
             onTimeUpdate={() => {
               if (videosRef.current[index].currentTime < videosData[index].times.start) {
-                videosRef.current[index].currentTime = videosData[index].times.start + 0.005;
+                videosRef.current[index].currentTime = videosData[index].times.start + seekEpsilons[index];
               }
             }}
           />
@@ -248,7 +260,7 @@ export function PreviewVideo() {
             <button
               onClick={() => {
                 videosRef.current.forEach((vElement, index) => {
-                  vElement.currentTime = videosData[index].times.start + 0.005;
+                  vElement.currentTime = videosData[index].times.start + seekEpsilons[index];
                   mediaTimes.current[index] = videosData[index].times.start;
                   timerStartTimes.current[index] = -1;
                   if (isPlaying) void vElement.play()
@@ -283,7 +295,7 @@ export function PreviewVideo() {
                     })
                   ) {
                     videosRef.current.forEach(
-                      (vElement, index) => (vElement.currentTime = videosData[index].times.start + 0.005),
+                      (vElement, index) => (vElement.currentTime = videosData[index].times.start + seekEpsilons[index]),
                     );
                     timerStartTimes.current.fill(-1);
                     setIsPlaying(true);
@@ -326,7 +338,7 @@ export function PreviewVideo() {
               onClick={() => {
                 if (isPlaying) setIsPlaying(false);
                 videosRef.current.forEach((vElement, index) => {
-                  vElement.currentTime = videosData[index].times.end + 0.005;
+                  vElement.currentTime = videosData[index].times.end + seekEpsilons[index];
                   mediaTimes.current[index] = videosData[index].times.end;
                   timerStartTimes.current[index] = videosData[index].times.end;
                 });

@@ -13,6 +13,7 @@ import type { FileData, Part, VideoData } from "./SideBySideEditor";
 import { useLatest } from "../../../utils/useLatest";
 import { getNearestFrameTime, getNextFrameTime, getPrevFrameTime } from "../../../utils/frameSnapping";
 import { formatSecondsToSSMS } from "@plscompare/shared/formatSecondsToSSMS";
+import { getFrameTimeEpsilon } from "@plscompare/shared/frameTimeEpsilon";
 
 export function ScrubbableVideo({
   fileData,
@@ -36,6 +37,8 @@ export function ScrubbableVideo({
   part: Part;
 }) {
   const { id, url, framerate, allFrameTimes } = fileData;
+  // Seek slightly past a frame's timestamp so the browser shows that frame, but stay well within it.
+  const seekEpsilon = getFrameTimeEpsilon(framerate);
   const isPlayingLatest = useLatest(arePlaying[id]);
   const [isDragging, setIsDragging] = useState(false);
   const isDraggingLatest = useLatest(isDragging);
@@ -56,7 +59,7 @@ export function ScrubbableVideo({
   function handleTimeUpdate(e: SyntheticEvent<HTMLVideoElement>) {
     const currentTime = e.currentTarget.currentTime;
     if (part === "end" && startTime !== null && currentTime < startTime) {
-      e.currentTarget.currentTime = startTime + 0.005;
+      e.currentTarget.currentTime = startTime + seekEpsilon;
     }
   }
 
@@ -66,7 +69,7 @@ export function ScrubbableVideo({
     // Make sure end time doesn't go before start time
     const newTime = part === "start" ? snappedTime : Math.max(snappedTime, startTime ?? 0);
     if (videosRef.current[id]) {
-      videosRef.current[id].currentTime = newTime + 0.005;
+      videosRef.current[id].currentTime = newTime + seekEpsilon;
     }
     setVideosData((vsData) =>
       vsData.with(id, {
@@ -88,19 +91,26 @@ export function ScrubbableVideo({
   function handleLoadedMetadata() {
     setHasLoadedMetadata(true);
     if (videosRef.current[id]) {
-      const duration = videosRef.current[id].duration;
+      // Recordings without duration metadata (e.g. MediaRecorder WebM) report Infinity.
+      const elementDuration = videosRef.current[id].duration;
+      const duration = Number.isFinite(elementDuration) ? elementDuration : (allFrameTimes.at(-1) ?? 1);
       setDurations((durs) => durs.with(id, duration));
       if (part === "end" && startTime !== null) {
-        videosRef.current[id].currentTime = startTime + 0.005;
+        videosRef.current[id].currentTime = startTime + seekEpsilon;
         setVideosData((vsData) => vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, end: startTime } }));
       }
       const thisTime = videosData[id].times[part];
       if (thisTime !== null) {
-        videosRef.current[id].currentTime = thisTime + 0.005;
+        videosRef.current[id].currentTime = thisTime + seekEpsilon;
         setVideosData((vsData) => vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, [part]: thisTime } }));
       } else {
         if (part === "start") {
-          setVideosData((vsData) => vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, start: 0 } }));
+          // Default to the first real frame: some files (B-frames without an edit list, fragmented
+          // MP4, empty edits) don't have a frame at 0, which made exports run long.
+          const firstFrameTime = allFrameTimes[0] ?? 0;
+          setVideosData((vsData) =>
+            vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, start: firstFrameTime } }),
+          );
         }
       }
     }
@@ -172,7 +182,7 @@ export function ScrubbableVideo({
     }
 
     const newTime = part === "start" ? targetTime : Math.max(targetTime, startTime ?? 0);
-    videosRef.current[id].currentTime = newTime + 0.005;
+    videosRef.current[id].currentTime = newTime + seekEpsilon;
     setVideosData((vsData) =>
       vsData.with(id, {
         ...vsData[id],
@@ -209,7 +219,7 @@ export function ScrubbableVideo({
             setArePlaying((aP) => aP.with(id, false));
             if (allFrameTimes.length > 0) {
               const exactTime = getNearestFrameTime(e.currentTarget.currentTime, allFrameTimes);
-              e.currentTarget.currentTime = exactTime + 0.005;
+              e.currentTarget.currentTime = exactTime + seekEpsilon;
               setVideosData((vsData) =>
                 vsData.with(id, {
                   ...vsData[id],

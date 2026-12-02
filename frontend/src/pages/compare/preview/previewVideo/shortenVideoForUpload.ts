@@ -58,11 +58,29 @@ export async function shortenVideoForUpload(
     if (!codec) throw new Error(`${file.name} uses an unsupported video codec.`);
 
     const sink = new EncodedPacketSink(track);
+
+    // In Matroska/WebM files without Cues (e.g. ffmpeg output written to a pipe or a live
+    // capture), getKeyPacket can return null even though an earlier keyframe exists. Fall back
+    // to scanning packet metadata for the last keyframe at or before the timestamp.
+    async function getKeyPacketAtOrBefore(timestamp: number) {
+      const keyPacket = await sink.getKeyPacket(timestamp, keyPacketOptions);
+      if (keyPacket) return keyPacket;
+
+      let lastKeyTimestamp: number | null = null;
+      for await (const packet of sink.packets(undefined, undefined, { metadataOnly: true })) {
+        signal?.throwIfAborted();
+        if (packet.type === "key" && packet.timestamp <= timestamp) {
+          lastKeyTimestamp = Math.max(lastKeyTimestamp ?? -Infinity, packet.timestamp);
+        }
+      }
+      return lastKeyTimestamp === null ? null : sink.getKeyPacket(lastKeyTimestamp, keyPacketOptions);
+    }
+
     const startPacket =
-      (await sink.getKeyPacket(times.start, keyPacketOptions)) ?? (await sink.getFirstKeyPacket(keyPacketOptions));
+      (await getKeyPacketAtOrBefore(times.start)) ?? (await sink.getFirstKeyPacket(keyPacketOptions));
     if (!startPacket) throw new Error(`${file.name} does not contain a usable keyframe.`);
 
-    const endKeyPacket = await sink.getKeyPacket(times.end, keyPacketOptions);
+    const endKeyPacket = await getKeyPacketAtOrBefore(times.end);
     if (!endKeyPacket) throw new Error(`The selected range is outside ${file.name}.`);
 
     const endPacket = await getOpenGopSafeEndPacket(endKeyPacket, (packet) =>

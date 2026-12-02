@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Canvas, FontLibrary, type CanvasRenderingContext2D as SkiaCanvasRenderingContext2D } from "skia-canvas";
 
 import { formatSecondsToSSMS } from "@plscompare/shared/formatSecondsToSSMS";
+import { getFrameTimeEpsilon } from "@plscompare/shared/frameTimeEpsilon";
 import { getCanvasDimensions } from "@plscompare/shared/getCanvasDimensions";
 import { getGridDimensions, type Layout } from "@plscompare/shared/renderFrame";
 import type { ExportConfig } from "@plscompare/shared/types";
@@ -16,6 +17,7 @@ import { getColorSpaceBitstreamFilter, probeVideo } from "./probeVideo";
 const FONT_SIZE = 72;
 const OVERLAY_HEIGHT = FONT_SIZE + 60;
 const TIMER_EPSILON_SECONDS = 0.001;
+const SEEK_TOLERANCE_SECONDS = 0.0005;
 const OUTPUT_BITRATE = "5000k";
 const MAX_FFMPEG_ERROR_LENGTH = 32_000;
 
@@ -320,14 +322,23 @@ function buildFilterGraph(
   const chains: string[] = [];
   config.videos.forEach((video, index) => {
     const container = containers[index];
-    const clipDuration = video.times.end - video.times.start + 0.005;
+    // Keep the selected end frame but never the frame after it (240fps frames are only ~4ms apart).
+    const clipDuration = video.times.end - video.times.start + getFrameTimeEpsilon(video.framerate);
     const fitFilter =
       config.layout === "default"
         ? `scale=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:force_original_aspect_ratio=increase:flags=bilinear,crop=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:x=(iw-ow)/2:y=(ih-oh)/2`
         : `scale=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:force_original_aspect_ratio=decrease:flags=bilinear,pad=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:x=(ow-iw)/2:y=(oh-ih)/2:color=black`;
 
+    // Resampling to the output frame rate must keep the exact selected start and end frames, because
+    // they become the freeze frames:
+    // - round=up shows, at each output frame, the latest source frame at or before that time. With
+    //   round=near the frame after the start (e.g. 4ms later at 240fps) replaced the start frame.
+    // - fps drops the last input frame when the stream ends inside that frame's output slot. Two
+    //   clones of the end frame, each pushed one output frame later (tpad clones can reuse the last
+    //   timestamp), keep the stream alive past the end frame's slot.
+    const holdEndFrame = `tpad=stop=2:stop_mode=clone,setpts='if(gt(N\\,0)*lte(PTS\\,PREV_INPTS)\\,PREV_OUTPTS+1/(${String(fps)}*TB)\\,PTS)'`;
     chains.push(
-      `[${String(index)}:v:0]trim=start=0:end=${numberForFilter(clipDuration)},setpts=PTS-STARTPTS,fps=fps=${String(fps)}:start_time=0:round=near,${fitFilter},setsar=1,tpad=start=${String(freezeFrameCount)}:start_mode=clone:stop=-1:stop_mode=clone,trim=end_frame=${String(totalFrames)},setpts=N/(${String(fps)}*TB),format=yuv420p[video${String(index)}]`,
+      `[${String(index)}:v:0]setpts=PTS-STARTPTS,trim=end=${numberForFilter(clipDuration)},${holdEndFrame},fps=fps=${String(fps)}:start_time=0:round=up,${fitFilter},setsar=1,tpad=start=${String(freezeFrameCount)}:start_mode=clone:stop=-1:stop_mode=clone,trim=end_frame=${String(totalFrames)},setpts=N/(${String(fps)}*TB),format=yuv420p[video${String(index)}]`,
     );
   });
 
@@ -512,7 +523,13 @@ export async function runFfmpegPipeline(
         });
       }
       const video = config.videos[index];
-      const inputStartTime = Math.max(0, video.times.start - (video.sourceTimeOffset ?? 0));
+      // The shortened upload is re-muxed with its own timescale, which can move a frame's timestamp a
+      // few microseconds earlier than the original. Seek slightly early so the selected start frame
+      // isn't skipped; trim + setpts below still make that frame the first one.
+      const inputStartTime = Math.max(
+        0,
+        video.times.start - (video.sourceTimeOffset ?? 0) - SEEK_TOLERANCE_SECONDS,
+      );
       videoInputArgs.push("-ss", numberForFilter(inputStartTime), "-i", filePaths[index]);
     }
   } catch (error) {
@@ -529,7 +546,9 @@ export async function runFfmpegPipeline(
   const freezeFrameCount = Math.round(config.freezeFrameTime * fps);
   const maxVideoDuration = Math.max(...config.videos.map((video) => video.times.end - video.times.start));
   const maxDuration = maxVideoDuration + 2 * config.freezeFrameTime;
-  const totalFrames = Math.round(maxDuration * fps) + 1;
+  // With round=up resampling, the end frame first appears at output frame ceil(duration * fps).
+  // One extra frame absorbs timestamp rounding in the shortened upload.
+  const totalFrames = Math.ceil(maxDuration * fps - 1e-6) + 2;
   const longestVideoIndex = getLongestVideoIndex(config);
   const containers = getContainers(config.layout, config.videos.length, requestedWidth, requestedHeight);
   const rasterContainers = rasterizeContainers(containers, outputWidth, outputHeight);
