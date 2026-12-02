@@ -33,16 +33,6 @@ export function Preview() {
           }
         ></CompareHeader>
         <PreviewVideo />
-        <section className="bg-success/10 border-success/10 text-success rounded-box indicator mb-8 w-2xl max-w-[calc(100%-5rem)] flex-col gap-3 border-3 p-4 text-lg md:text-xl">
-          <span className="badge badge-success indicator-item">
-            <b>!</b>
-          </span>
-          <p>
-            Exports have recently been moved to a server. Hopefully they should feel more reliable, and maybe faster.
-            The migration is still new, though, so there may be some growing pains.
-          </p>
-          <p>If it doesn't work for you, or it feels slow, please let me know.</p>
-        </section>
 
         {/* Info card */}
         <section className="bg-info/10 border-info/10 text-info rounded-box indicator mb-8 w-2xl max-w-[calc(100%-5rem)] flex-col gap-3 border-3 p-4 text-lg md:text-xl">
