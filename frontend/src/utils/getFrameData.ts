@@ -15,20 +15,13 @@ export async function getFrameData(file: File, onProgress: (num: number) => void
 
       const sink = new VideoSampleSink(videoTrack);
       const duration = await videoTrack.getDurationFromMetadata()
-      let lastEndTime = 0;
       for await (const sample of sink.samples()) {
         // Files cut with an edit list (e.g. trimmed in iPhone Photos or with `ffmpeg -c copy`) keep
         // decode-only frames before the cut, which mediabunny reports with negative timestamps.
         // Browsers never display them and the export rejects negative start times, so skip them.
-        if (sample.timestamp >= 0) {
-          allFrameTimes.push(sample.timestamp);
-          lastEndTime = sample.timestamp + sample.duration;
-        }
+        if (sample.timestamp >= 0) allFrameTimes.push(sample.timestamp);
         onProgress(Math.min((sample.timestamp + sample.duration) / (duration ?? Infinity), 1))
         sample.close();
-      }
-      if (allFrameTimes.length > 0 && lastEndTime > allFrameTimes[allFrameTimes.length - 1]) {
-        allFrameTimes.push(lastEndTime);
       }
     }
     onProgress(1)
