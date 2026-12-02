@@ -8,6 +8,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** Which step of an export failed: trimming in the browser, uploading, rendering on the server, or checking its status. */
+type ExportStage = "preprocessing" | "upload" | "rendering" | "status_check";
+
+const MAX_LOGGED_STACK_LENGTH = 2000;
+
+// PostHog serializes event properties as JSON, where Error objects (and DOMExceptions) become {}.
+// Flatten them into plain values; `reason` is always a string.
+function getErrorProperties(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    const data: unknown = error.response?.data;
+    return {
+      reason: isRecord(data) && typeof data.error === "string" ? data.error : error.message,
+      error_name: error.name,
+      error_code: error.code,
+      http_status: error.response?.status,
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      reason: error.message,
+      error_name: error.name,
+      stack: error.stack?.slice(0, MAX_LOGGED_STACK_LENGTH),
+    };
+  }
+  return { reason: String(error) };
+}
+
+function captureExportFailure(stage: ExportStage, error: unknown, properties?: Record<string, unknown>) {
+  posthog.capture("export_failed", { stage, ...getErrorProperties(error), ...properties });
+}
+
 export function useVideoExport() {
   const [phase, setPhase] = useState<"Uploading" | "Rendering" | null>(null);
   const [progress, setProgress] = useState(0);
@@ -39,6 +70,7 @@ export function useVideoExport() {
     setPhase("Uploading");
     setProgress(0);
     setError(null);
+    let stage: ExportStage = "preprocessing";
 
     try {
       if (files.length !== config.videos.length) {
@@ -62,6 +94,7 @@ export function useVideoExport() {
         body.append("files", file);
       });
 
+      stage = "upload";
       let response;
       try {
         response = await axios(`${BACKEND_URL}/exports`, {
@@ -76,7 +109,7 @@ export function useVideoExport() {
       } catch (error) {
         if (controller.signal.aborted) return;
         setError("Couldn't upload videos.");
-        posthog.capture("export_failed", { reason: error });
+        captureExportFailure("upload", error);
         return;
       }
 
@@ -87,6 +120,7 @@ export function useVideoExport() {
       jobId.current = startPayload.jobId;
       const pollingJobId = startPayload.jobId;
       let failCount = 0;
+      let lastHttpStatus: number | undefined;
       await poll();
       async function poll() {
         if (jobId.current !== pollingJobId) return;
@@ -100,6 +134,7 @@ export function useVideoExport() {
 
           const statusResponse = await fetch(`${BACKEND_URL}/exports/${currentJobId}`).catch((error: unknown) => {
             failCount++;
+            lastHttpStatus = undefined;
             throw new Error(String(error));
           });
 
@@ -109,8 +144,10 @@ export function useVideoExport() {
 
           if (!statusResponse.ok) {
             failCount++;
+            lastHttpStatus = statusResponse.status;
             if (failCount >= 3) {
-              throw new Error("Could not reach server.");
+              // e.g. 404 when the server restarted mid-export and lost the job
+              throw new Error(`Export status request returned HTTP ${String(statusResponse.status)}.`);
             }
             return;
           }
@@ -131,10 +168,11 @@ export function useVideoExport() {
           if (typeof job.progress === "number") setProgress(job.progress);
           setPhase("Rendering");
           failCount = 0;
+          lastHttpStatus = undefined;
 
           if (job.status === "failed") {
             setError("The export failed.");
-            posthog.capture("export_failed", { reason: job.error });
+            captureExportFailure("rendering", typeof job.error === "string" ? job.error : "Unknown rendering error");
             jobId.current = null;
             cancelExport();
             return;
@@ -157,7 +195,7 @@ export function useVideoExport() {
           if (jobId.current !== pollingJobId) return;
           if (failCount >= 3) {
             setError("Export failed.");
-            posthog.capture("export_failed", { reason: pollError });
+            captureExportFailure("status_check", pollError, { http_status: lastHttpStatus });
             cancelExport();
           }
         } finally {
@@ -167,7 +205,7 @@ export function useVideoExport() {
     } catch (exportError: unknown) {
       if (!controller.signal.aborted) {
         setError("Export failed.");
-        posthog.capture("export_failed", { reason: exportError });
+        captureExportFailure(stage, exportError);
         cancelExport();
       }
     } finally {
