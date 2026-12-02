@@ -8,7 +8,6 @@ import posthog from "../../posthog";
 import { checkIsSupportedVideo } from "../../utils/checkIsSupportedVideo";
 import { getVideoCodec } from "../../utils/getVideoCodec";
 
-/** Step of adding clips that was running when an unexpected error happened, for error reports. */
 type UploadStage = "checking" | "reading_saved_files" | "scanning" | "saving";
 
 function megabytes(bytes: number) {
@@ -26,7 +25,6 @@ export function FileUploadButton() {
   const [userFiles, setUserFiles] = useState<{ file: File; frameData: FrameData }[]>([]);
   const [statusMessage, setStatusMessage] = useState("");
   const [progress, setProgress] = useState(0);
-  // What handleFileChange was doing, so unexpected errors can be reported with context.
   const uploadAttempt = useRef<{
     stage: UploadStage;
     files: File[];
@@ -107,7 +105,6 @@ export function FileUploadButton() {
     await set("user-files", oldFiles.concat(returnedData));
     if (userFiles.length + newFiles.length === 1) setStatusMessage("Submit at least 1 more file to proceed.");
     else setStatusMessage("");
-    // There is no size limit on added clips; sizes are logged so unusually large uploads can be spotted.
     posthog.capture("files_uploaded", {
       new_file_count: newFiles.length,
       total_file_count: userFiles.length + newFiles.length,
@@ -130,8 +127,7 @@ export function FileUploadButton() {
     });
   }
 
-  // Reports an unexpected failure with enough context to diagnose it. `reason` keeps its old format
-  // so existing PostHog filters still work.
+  // `reason` keeps its old format for existing PostHog filters.
   async function captureUploadFailure(error: unknown) {
     const attempt = uploadAttempt.current;
     const files = attempt?.files ?? [];

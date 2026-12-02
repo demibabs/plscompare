@@ -80,7 +80,7 @@ app.post("/exports", async (req, res, next) => {
 
   await mkdir(uploadDirectory, { recursive: true });
 
-  // No file size limit: upload sizes are monitored instead (files_uploaded events in PostHog).
+  // No size limit; sizes are tracked in PostHog.
   multer({
     dest: uploadDirectory,
   }).array("files", 10)(req, res, (error) => {

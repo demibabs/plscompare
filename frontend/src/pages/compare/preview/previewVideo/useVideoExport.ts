@@ -8,13 +8,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** Which step of an export failed: trimming in the browser, uploading, rendering on the server, or checking its status. */
 type ExportStage = "preprocessing" | "upload" | "rendering" | "status_check";
 
 const MAX_LOGGED_STACK_LENGTH = 2000;
 
-// PostHog serializes event properties as JSON, where Error objects (and DOMExceptions) become {}.
-// Flatten them into plain values; `reason` is always a string.
+// PostHog serializes Errors as {}, so flatten them.
 function getErrorProperties(error: unknown) {
   if (axios.isAxiosError(error)) {
     const data: unknown = error.response?.data;
@@ -146,7 +144,6 @@ export function useVideoExport() {
             failCount++;
             lastHttpStatus = statusResponse.status;
             if (failCount >= 3) {
-              // e.g. 404 when the server restarted mid-export and lost the job
               throw new Error(`Export status request returned HTTP ${String(statusResponse.status)}.`);
             }
             return;

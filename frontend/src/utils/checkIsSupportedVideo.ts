@@ -1,8 +1,7 @@
 import { Input, BlobSource, MP4, QTFF, MATROSKA, WEBM } from 'mediabunny';
 
 export async function checkIsSupportedVideo(file: File): Promise<boolean> {
-  // 1. Only include video containers the editor's <video> elements can play. MPEG-TS and HLS
-  // demux fine in mediabunny, but browsers can't play a .ts/.m3u8 file directly, so the editor broke.
+  // 1. Only containers browsers can play (not MPEG-TS/HLS)
   const videoContainers = [MP4, QTFF, MATROSKA, WEBM];
 
   const input = new Input({

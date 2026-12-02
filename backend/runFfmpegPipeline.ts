@@ -20,9 +20,7 @@ const TIMER_EPSILON_SECONDS = 0.001;
 const SEEK_TOLERANCE_SECONDS = 0.0005;
 const OUTPUT_BITRATE = "5000k";
 const MAX_FFMPEG_ERROR_LENGTH = 32_000;
-// Explicit thread counts keep an export's memory predictable. With automatic threading, ffmpeg
-// sizes its thread pools (and the frames each thread holds) from the machine's CPU count, so a
-// 4-clip 4K grid needed over 7GB on a many-core host. Capped: about 2-3GB.
+// Fixed thread counts keep memory predictable.
 const DECODER_THREADS = 2; // per input video
 const FILTER_THREADS = 4;
 const ENCODER_THREADS = 8;
@@ -328,20 +326,14 @@ function buildFilterGraph(
   const chains: string[] = [];
   config.videos.forEach((video, index) => {
     const container = containers[index];
-    // Keep the selected end frame but never the frame after it (240fps frames are only ~4ms apart).
+    // Include the end frame but not the next one.
     const clipDuration = video.times.end - video.times.start + getFrameTimeEpsilon(video.framerate);
     const fitFilter =
       config.layout === "default"
         ? `scale=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:force_original_aspect_ratio=increase:flags=bilinear,crop=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:x=(iw-ow)/2:y=(ih-oh)/2`
         : `scale=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:force_original_aspect_ratio=decrease:flags=bilinear,pad=w=${String(container.rasterWidth)}:h=${String(container.rasterHeight)}:x=(ow-iw)/2:y=(oh-ih)/2:color=black`;
 
-    // Resampling to the output frame rate must keep the exact selected start and end frames, because
-    // they become the freeze frames:
-    // - round=up shows, at each output frame, the latest source frame at or before that time. With
-    //   round=near the frame after the start (e.g. 4ms later at 240fps) replaced the start frame.
-    // - fps drops the last input frame when the stream ends inside that frame's output slot. Two
-    //   clones of the end frame, each pushed one output frame later (tpad clones can reuse the last
-    //   timestamp), keep the stream alive past the end frame's slot.
+    // round=up keeps the exact start frame; the shifted end-frame clones stop fps dropping the end frame.
     const holdEndFrame = `tpad=stop=2:stop_mode=clone,setpts='if(gt(N\\,0)*lte(PTS\\,PREV_INPTS)\\,PREV_OUTPTS+1/(${String(fps)}*TB)\\,PTS)'`;
     chains.push(
       `[${String(index)}:v:0]setpts=PTS-STARTPTS,trim=end=${numberForFilter(clipDuration)},${holdEndFrame},fps=fps=${String(fps)}:start_time=0:round=up,${fitFilter},setsar=1,tpad=start=${String(freezeFrameCount)}:start_mode=clone:stop=-1:stop_mode=clone,trim=end_frame=${String(totalFrames)},setpts=N/(${String(fps)}*TB),format=yuv420p[video${String(index)}]`,
@@ -529,9 +521,7 @@ export async function runFfmpegPipeline(
         });
       }
       const video = config.videos[index];
-      // The shortened upload is re-muxed with its own timescale, which can move a frame's timestamp a
-      // few microseconds earlier than the original. Seek slightly early so the selected start frame
-      // isn't skipped; trim + setpts below still make that frame the first one.
+      // Seek slightly early; re-muxing can shift timestamps by a few µs.
       const inputStartTime = Math.max(
         0,
         video.times.start - (video.sourceTimeOffset ?? 0) - SEEK_TOLERANCE_SECONDS,
@@ -559,8 +549,7 @@ export async function runFfmpegPipeline(
   const freezeFrameCount = Math.round(config.freezeFrameTime * fps);
   const maxVideoDuration = Math.max(...config.videos.map((video) => video.times.end - video.times.start));
   const maxDuration = maxVideoDuration + 2 * config.freezeFrameTime;
-  // With round=up resampling, the end frame first appears at output frame ceil(duration * fps).
-  // One extra frame absorbs timestamp rounding in the shortened upload.
+  // End frame lands at ceil(duration * fps); +1 for rounding.
   const totalFrames = Math.ceil(maxDuration * fps - 1e-6) + 2;
   const longestVideoIndex = getLongestVideoIndex(config);
   const containers = getContainers(config.layout, config.videos.length, requestedWidth, requestedHeight);
@@ -595,9 +584,7 @@ export async function runFfmpegPipeline(
 
   const args = ["-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-filter_complex_threads", String(FILTER_THREADS), ...videoInputArgs];
   labelInputs.forEach((label) => {
-    // A single frame, held by the overlay (eof_action=repeat). Looping the PNG instead (`-loop 1`)
-    // made ffmpeg decode label frames far faster than they were used and queue them in memory,
-    // about 0.8GB per second of export with four labels.
+    // Single frame held by the overlay; looping it leaked memory.
     args.push("-i", label.path);
   });
   if (timerOverlay) {

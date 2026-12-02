@@ -37,7 +37,6 @@ export function ScrubbableVideo({
   part: Part;
 }) {
   const { id, url, framerate, allFrameTimes } = fileData;
-  // Seek slightly past a frame's timestamp so the browser shows that frame, but stay well within it.
   const seekEpsilon = getFrameTimeEpsilon(framerate);
   const isPlayingLatest = useLatest(arePlaying[id]);
   const [isDragging, setIsDragging] = useState(false);
@@ -91,7 +90,7 @@ export function ScrubbableVideo({
   function handleLoadedMetadata() {
     setHasLoadedMetadata(true);
     if (videosRef.current[id]) {
-      // Recordings without duration metadata (e.g. MediaRecorder WebM) report Infinity.
+      // Some recordings report Infinity.
       const elementDuration = videosRef.current[id].duration;
       const duration = Number.isFinite(elementDuration) ? elementDuration : (allFrameTimes.at(-1) ?? 1);
       setDurations((durs) => durs.with(id, duration));
@@ -105,8 +104,7 @@ export function ScrubbableVideo({
         setVideosData((vsData) => vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, [part]: thisTime } }));
       } else {
         if (part === "start") {
-          // Default to the first real frame: some files (B-frames without an edit list, fragmented
-          // MP4, empty edits) don't have a frame at 0, which made exports run long.
+          // Not every file has a frame at 0.
           const firstFrameTime = allFrameTimes[0] ?? 0;
           setVideosData((vsData) =>
             vsData.with(id, { ...vsData[id], times: { ...vsData[id].times, start: firstFrameTime } }),

@@ -59,9 +59,7 @@ export async function shortenVideoForUpload(
 
     const sink = new EncodedPacketSink(track);
 
-    // In Matroska/WebM files without Cues (e.g. ffmpeg output written to a pipe or a live
-    // capture), getKeyPacket can return null even though an earlier keyframe exists. Fall back
-    // to scanning packet metadata for the last keyframe at or before the timestamp.
+    // getKeyPacket can miss keyframes in WebM/MKV files without Cues.
     async function getKeyPacketAtOrBefore(timestamp: number) {
       const keyPacket = await sink.getKeyPacket(timestamp, keyPacketOptions);
       if (keyPacket) return keyPacket;

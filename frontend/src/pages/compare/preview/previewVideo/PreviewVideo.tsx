@@ -48,7 +48,6 @@ export function PreviewVideo() {
   const optionsLatest = useLatest<Options>(options);
 
   const canvasDimensions = getCanvasDimensions(options.layout, filesData.length);
-  // Seek slightly past a frame's timestamp so the browser shows that frame, but stay well within it.
   const seekEpsilons = filesData.map((fData) => getFrameTimeEpsilon(fData.framerate));
 
   // Video callback loop (each video has its own)
@@ -103,8 +102,7 @@ export function PreviewVideo() {
       const fs: { file: File; frameData: FrameData }[] = (await get("user-files")) ?? [];
       const files = fs.map((f) => f.file);
       const videos = videosData.map((vData, index) => {
-        // Snap to real (non-negative) frame times. Sessions saved before frame times were cleaned up
-        // can still hold a start of 0 on files without a frame at 0, or a hidden pre-roll frame.
+        // Snap to real frames; older saved sessions may not be.
         const frameTimes = filesData[index].allFrameTimes.filter((time) => time >= 0);
         return {
           times: {
