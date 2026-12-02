@@ -86,13 +86,6 @@ export function FileUploadButton() {
       posthog.capture("file_upload_error", { reason: "files_too_many", file_count: newFiles.length });
       return;
     }
-    const oldFileSizes = oldFiles.reduce((acc, oF) => acc + oF.file.size, 0);
-    const newFileSizes = newFiles.reduce((acc, nf) => acc + nf.size, 0);
-    if (oldFileSizes + newFileSizes > 1024 * 1024 * 500) {
-      setStatusMessage("Max total file size is 500mb.");
-      posthog.capture("file_upload_error", { reason: "files_too_big", file_count: newFiles.length });
-      return;
-    }
     setProgress(0.01);
 
     const framesData: FrameData[] = [];
@@ -114,9 +107,12 @@ export function FileUploadButton() {
     await set("user-files", oldFiles.concat(returnedData));
     if (userFiles.length + newFiles.length === 1) setStatusMessage("Submit at least 1 more file to proceed.");
     else setStatusMessage("");
+    // There is no size limit on added clips; sizes are logged so unusually large uploads can be spotted.
     posthog.capture("files_uploaded", {
       new_file_count: newFiles.length,
       total_file_count: userFiles.length + newFiles.length,
+      new_files_size_mb: megabytes(newFiles.reduce((acc, nf) => acc + nf.size, 0)),
+      total_size_mb: megabytes([...oldFiles.map((oF) => oF.file), ...newFiles].reduce((acc, f) => acc + f.size, 0)),
     });
     setUserFiles((uFiles) => uFiles.concat(returnedData));
     const newVideosData: VideoData[] = newFiles.map(() => {

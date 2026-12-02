@@ -80,11 +80,9 @@ app.post("/exports", async (req, res, next) => {
 
   await mkdir(uploadDirectory, { recursive: true });
 
+  // No file size limit: upload sizes are monitored instead (files_uploaded events in PostHog).
   multer({
     dest: uploadDirectory,
-    limits: {
-      fileSize: 1024 * 1024 * 500
-    }
   }).array("files", 10)(req, res, (error) => {
     if (error) {
       next(error);
@@ -101,11 +99,6 @@ app.post("/exports", async (req, res) => {
   const files = req.files as Express.Multer.File[] | undefined;
   if (!files?.length) {
     res.status(400).json({ error: "No videos uploaded" });
-    return;
-  }
-  if (files.reduce((acc, file) => acc + file.size, 0) > 501 * 1024 * 1024) {
-    res.status(413).json({ error: "Total file size too large" });
-    scheduleJobRemoval(jobId, 0)
     return;
   }
   const body: unknown = req.body;
